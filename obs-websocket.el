@@ -63,6 +63,8 @@
 (defvar obs-websocket-scene-list nil "List of OBS scenes.")
 (defvar obs-websocket-scene-item-list nil "List of OBS scene items.")
 (defvar obs-websocket-recording-filename nil "Filename of current or most recent recording.")
+(defvar obs-websocket-panic-source-names nil
+  "List of OBS SceneItem source names that should be muted or hidden ")
 
 ;;;; Functions
 (defun obs-websocket--next-request-id ()
@@ -584,6 +586,46 @@ Call CALLBACK with the filename if specified."
          (when callback
            `(:callback ,(lambda (payload)
                           (funcall callback filename))))))
+
+(defun obs-websocket-scene-item-disable (scene-item)
+  (let ((item-id (plist-get scene-item :sceneItemId)))
+    (obs-websocket-send-batch
+     `(("SetSceneItemEnabled"
+       :sceneName ,obs-websocket-scene
+       :sceneItemId ,item-id
+       :sceneItemEnabled :false)
+      ("SetCurrentProgramScene" :sceneName ,obs-websocket-scene)))))
+
+(defun obs-websocket-scene-item-enable (scene-item)
+  (let ((item-id (plist-get scene-item :sceneItemId)))
+    (obs-websocket-send-batch
+     `(("SetSceneItemEnabled"
+        :sceneName ,obs-websocket-scene
+        :sceneItemId ,item-id
+        :sceneItemEnabled t)
+       ("SetCurrentProgramScene" :sceneName ,obs-websocket-scene)))))
+
+(defun obs-websocket-panic-scene-items ()
+  "Filters the `OBS-WEBSOCKET-SCENE-ITEM-LIST' for source names matching
+the strings in `OBS-WEBSOCKET-PANIC-ITEMS'."
+  (seq-filter (lambda (value)
+                (cl-member (plist-get value :sourceName)
+                           obs-websocket-panic-source-names
+                           :test #'string=))
+              obs-websocket-scene-item-list))
+
+(defun obs-websocket-streaming-panic ()
+  "A convenience command to disable within the current OBS-WEBSOCKET-SCENE
+all scene items matching the names in OBS-WEBSCOKET-PANIC-SOURCE-NAMES."
+  (interactive)
+  (mapc #'obs-websocket-scene-item-disable (obs-websocket-panic-scene-items)))
+
+(defun obs-websocket-streaming-relax ()
+  "A convenience command to re-enable within the current
+OBS-WEBSOCKET-SCENE all scene items matching the names in
+OBS-WEBSCOKET-PANIC-SOURCE-NAMES."
+  (interactive)
+  (mapc #'obs-websocket-scene-item-enable (obs-websocket-panic-scene-items)))
 
 (provide 'obs-websocket)
 ;;; obs-websocket.el ends here
