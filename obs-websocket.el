@@ -587,23 +587,29 @@ Call CALLBACK with the filename if specified."
            `(:callback ,(lambda (payload)
                           (funcall callback filename))))))
 
+(cl-defun obs-websocket--scene-item-enabler (scene-item &key (enable t))
+  (list "SetSceneItemEnabled"
+        :sceneName obs-websocket-scene
+        :sceneItemId (plist-get scene-item :sceneItemId)
+        :sceneItemEnabled (if enable t :false)))
+
+(defun obs-websocket-scene-items-enable (scene-items)
+  (obs-websocket-send-batch
+   `(,@(mapcar #'obs-websocket--scene-item-enabler scene-items)
+     ("SetCurrentProgramScene" :sceneName ,obs-websocket-scene))))
+
+(defun obs-websocket-scene-items-disable (scene-items)
+  (obs-websocket-send-batch
+   `(,@(mapcar (lambda (item)
+                 (obs-websocket--scene-item-enabler item :enable nil))
+               scene-items)
+     ("SetCurrentProgramScene" :sceneName ,obs-websocket-scene))))
+
 (defun obs-websocket-scene-item-disable (scene-item)
-  (let ((item-id (plist-get scene-item :sceneItemId)))
-    (obs-websocket-send-batch
-     `(("SetSceneItemEnabled"
-       :sceneName ,obs-websocket-scene
-       :sceneItemId ,item-id
-       :sceneItemEnabled :false)
-      ("SetCurrentProgramScene" :sceneName ,obs-websocket-scene)))))
+  (obs-websocket-scene-items-disable (list scene-item)))
 
 (defun obs-websocket-scene-item-enable (scene-item)
-  (let ((item-id (plist-get scene-item :sceneItemId)))
-    (obs-websocket-send-batch
-     `(("SetSceneItemEnabled"
-        :sceneName ,obs-websocket-scene
-        :sceneItemId ,item-id
-        :sceneItemEnabled t)
-       ("SetCurrentProgramScene" :sceneName ,obs-websocket-scene)))))
+  (obs-websocket-scene-items-enable (list scene-item)))
 
 (defun obs-websocket-panic-scene-items ()
   "Filters the `OBS-WEBSOCKET-SCENE-ITEM-LIST' for source names matching
@@ -618,14 +624,14 @@ the strings in `OBS-WEBSOCKET-PANIC-ITEMS'."
   "A convenience command to disable within the current OBS-WEBSOCKET-SCENE
 all scene items matching the names in OBS-WEBSCOKET-PANIC-SOURCE-NAMES."
   (interactive)
-  (mapc #'obs-websocket-scene-item-disable (obs-websocket-panic-scene-items)))
+  (obs-websocket-scene-items-disable (obs-websocket-panic-scene-items)))
 
 (defun obs-websocket-streaming-relax ()
   "A convenience command to re-enable within the current
 OBS-WEBSOCKET-SCENE all scene items matching the names in
 OBS-WEBSCOKET-PANIC-SOURCE-NAMES."
   (interactive)
-  (mapc #'obs-websocket-scene-item-enable (obs-websocket-panic-scene-items)))
+  (obs-websocket-scene-items-enable (obs-websocket-panic-scene-items)))
 
 (provide 'obs-websocket)
 ;;; obs-websocket.el ends here
