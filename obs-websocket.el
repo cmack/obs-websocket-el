@@ -52,8 +52,7 @@
 (defvar obs-websocket-obs-studio-version nil "Connected OBS' Studio Version.")
 (defvar obs-websocket-on-message-payload-functions '(obs-websocket-log-response obs-websocket-marshal-message)
   "Functions to call when messages arrive.")
-(defvar obs-websocket-event-functions (list #'obs-websocket-report-status #'obs-websocket-update-scene-item-list)
-  "Functions that handle OBS event responses.")
+(defvar obs-websocket-event-functions nil  "Functions that handle OBS event responses.")
 (defvar obs-websocket-debug nil "Debug messages.")
 (defvar obs-websocket-message-callbacks nil "Alist of (message-id . callback-func).")
 (defvar obs-websocket-streaming-p nil "Non-nil if streaming.")
@@ -114,46 +113,66 @@
                           (and (listp x) (equal (car x) 'obs-websocket-minor-mode)))
                         mode-line-front-space)))))
 
-(defun obs-websocket-report-status (payload)
-  "Print friendly messages for PAYLOAD."
-  (when-let*
-      ((msg
-        (pcase (plist-get payload :eventType)
-          ("CurrentProgramSceneChanged"
-           (when-let* ((event-data (plist-get payload :eventData))
-                       (scene-name (plist-get event-data :sceneName)))
-             (setq obs-websocket-scene scene-name)
-             (obs-websocket-update-mode-line)
-             (format "Switched scene to %s" scene-name)))
-          ("StreamStateChanged"
-           (let* ((event-data (plist-get payload :eventData))
-                  (streaming-p (eq (plist-get event-data :outputActive) t))
-                  (state (plist-get event-data :outputState)))
-             (setq obs-websocket-streaming-p streaming-p)
-             (obs-websocket-update-mode-line)
-             (pcase state
-               ("OBS_WEBSOCKET_OUTPUT_STARTING" "Stream starting...")
-               ("OBS_WEBSOCKET_OUTPUT_STARTED" "Started streaming.")
-               ("OBS_WEBSOCKET_OUTPUT_STOPPING" "Stream stopping...")
-               ("OBS_WEBSOCKET_OUTPUT_STOPPED" "Stopped streaming."))))
-          ("RecordStateChanged"
-           (let* ((event-data (plist-get payload :eventData))
-                  (recording-p (eq (plist-get event-data :outputActive) t))
-                  (recording-path (plist-get event-data :outputPath))
-                  (state (plist-get event-data :outputState)))
-             (setq obs-websocket-recording-p recording-p
-                   obs-websocket-recording-filename recording-path)
-             (obs-websocket-update-mode-line)
-             (pcase state
-               ("OBS_WEBSOCKET_OUTPUT_STARTING" "Recording starting...")
-               ("OBS_WEBSOCKET_OUTPUT_STARTED" "Started recording.")
-               ("OBS_WEBSOCKET_OUTPUT_STOPPING" "Recording stopping...")
-               ("OBS_WEBSOCKET_OUTPUT_STOPPED" "Stopped recording."))))
-          ("ExitStarted"
-           (prog1
-               "OBS application exiting..."
-             (obs-websocket-disconnect))))))
+(cl-defgeneric obs-websocket-report-status (event event-data)
+  "Print friendly messages for EVENT and its EVENT-DATA."
+  (:method (_event _event-data) nil))
+
+(cl-defmethod obs-websocket-report-status
+  ((event (eql 'CurrentProgramSceneChanged)) event-data)
+  (when-let* ((scene-name (plist-get event-data :sceneName)))
+    (setq obs-websocket-scene scene-name)
+    (obs-websocket-update-mode-line)
+    (format "Switched scene to %s" scene-name)))
+
+(cl-defmethod obs-websocket-report-status
+  ((event (eql 'StreamStateChanged)) event-data)
+  (let* ((streaming-p (eq (plist-get event-data :outputActive) t))
+         (state (plist-get event-data :outputState)))
+    (setq obs-websocket-streaming-p streaming-p)
+    (obs-websocket-update-mode-line)
+    (pcase state
+      ("OBS_WEBSOCKET_OUTPUT_STARTING" "Stream starting...")
+      ("OBS_WEBSOCKET_OUTPUT_STARTED" "Started streaming.")
+      ("OBS_WEBSOCKET_OUTPUT_STOPPING" "Stream stopping...")
+      ("OBS_WEBSOCKET_OUTPUT_STOPPED" "Stopped streaming."))))
+
+(cl-defmethod obs-websocket-report-status
+  ((event (eql 'RecordStateChanged)) event-data)
+  (let* ((recording-p (eq (plist-get event-data :outputActive) t))
+         (recording-path (plist-get event-data :outputPath))
+         (state (plist-get event-data :outputState)))
+    (setq obs-websocket-recording-p recording-p
+          obs-websocket-recording-filename recording-path)
+    (obs-websocket-update-mode-line)
+    (pcase state
+      ("OBS_WEBSOCKET_OUTPUT_STARTING" "Recording starting...")
+      ("OBS_WEBSOCKET_OUTPUT_STARTED" "Started recording.")
+      ("OBS_WEBSOCKET_OUTPUT_STOPPING" "Recording stopping...")
+      ("OBS_WEBSOCKET_OUTPUT_STOPPED" "Stopped recording."))))
+
+(cl-defmethod obs-websocket-report-status
+  ((event (eql 'ExitStarted)) event-data)
+  (prog1
+      "OBS application exiting..."
+    (obs-websocket-disconnect)))
+
+(cl-defmethod obs-websocket-report-status :around (event event-data)
+  (when-let* ((msg (cl-call-next-method event event-data)))
     (message "OBS: %s" msg)))
+
+(defun obs-websocket-dispatch-event (message-data)
+  (let* ((event-type (intern (plist-get message-data :eventType)))
+         (event-data (plist-get message-data :eventData)))
+    (obs-websocket-handle-event event-type event-data)
+    ;; Old way
+    (run-hook-with-args 'obs-websocket-event-functions message-data)))
+
+(cl-defgeneric obs-websocket-handle-event (event event-data)
+  "Handles incoming OBS events based on EVENT specialization."
+  (:method (_event _event-data) nil))
+
+(cl-defmethod obs-websocket-handle-event :after (event event-data)
+  (obs-websocket-report-status event event-data))
 
 (cl-defun obs-websocket--auth-string
     (&key salt challenge password &allow-other-keys)
@@ -310,7 +329,7 @@ Call CALLBACK when finished."
     (cl-ecase opcode
       (0 (obs-websocket-authenticate-if-needed message-data))
       (2 (obs-websocket-on-identified payload))
-      (5 (run-hook-with-args 'obs-websocket-event-functions message-data))
+      (5 (obs-websocket-dispatch-event message-data))
       (7 (obs-websocket-on-response message-data))
       (9 (obs-websocket-on-batch-response message-data)))))
 
@@ -485,7 +504,6 @@ Call CALLBACK when finished."
     (&key (sceneName obs-websocket-scene) callback)
   "Get the scene item list for SCENENAME.
 Call CALLBACK with the list when finished."
-
   (apply #'obs-websocket-send
          (obs-websocket--request-get-scene-item-list
           :sceneName sceneName
@@ -502,14 +520,11 @@ Call CALLBACK with the list when finished."
             sequence
             default))
 
-(defun obs-websocket-update-scene-item-list (payload)
+(cl-defmethod obs-websocket-handle-event
+  ((event (eql 'CurrentProgramSceneChanged)) event-data)
   "Update scene item list when the scene changes."
-  (when (string= (plist-get payload :eventType) "CurrentProgramSceneChanged")
-    (obs-websocket-get-scene-item-list
-     :callback
-     (lambda (list)
-       (setq obs-websocket-scene-item-list list))
-     :sceneName (map-nested-elt payload '(:eventData :sceneName)))))
+  (obs-websocket-get-scene-item-list
+   :sceneName (plist-get event-data :sceneName)))
 
 (cl-defun obs-websocket-find-scene (value &key (key :sceneId))
   "Returns the first matching OBS scene where KEY is EQUAL to VALUE or
@@ -639,7 +654,7 @@ Ex:
           :sceneItemId id
           :sceneName obs-websocket-scene
           :sceneItemTransform sceneItemTransform)
-       (error "Scene item %s not found." scene-item)))))
+       (error "Scene item %s not found" scene-item)))))
 ;; (obs-websocket-set-scene-item-transform :sourceName "Webcam" :sceneItemTransform '(:positionX 1313.0 :positionY 842.0 :scaleX 0.50 :scaleY 0.50))
 ;; (obs-websocket-set-scene-item-transform :sourceName "Webcam" :sceneItemTransform '(:positionX 0 :positionY 0 :scaleX 2.5 :scaleY 2.5))
 
